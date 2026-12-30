@@ -70,4 +70,45 @@ class UploadApiTest {
         mvc.perform(get("/api/uploads/" + id + "/invalid.csv")).andExpect(status().isOk())
             .andExpect(content().string(org.hamcrest.Matchers.containsString("姓名不能为空；邮箱不能为空")));
     }
+
+    @Test void newestFirstPagesPreserveAllHistoryAndRejectBadRanges() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (String name : new String[] {"previous.csv", "newest.csv"}) {
+            mvc.perform(multipart("/api/uploads").file(new MockMultipartFile("file", name, "text/csv",
+                    "name,email,department".getBytes(StandardCharsets.UTF_8)))).andExpect(status().isCreated());
+        }
+        var full = mapper.readTree(mvc.perform(get("/api/uploads")).andReturn().getResponse().getContentAsByteArray());
+        int count = full.get("items").size();
+        mvc.perform(get("/api/uploads?limit=1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].filename").value("newest.csv"))
+                .andExpect(jsonPath("$.has_more").value(true));
+        long first = full.get("items").get(0).get("id").asLong();
+        long penultimate = full.get("items").get(count - 2).get("id").asLong();
+        mvc.perform(multipart("/api/uploads").file(new MockMultipartFile("file", "concurrent.csv", "text/csv",
+                "name,email,department".getBytes(StandardCharsets.UTF_8)))).andExpect(status().isCreated());
+        mvc.perform(get("/api/uploads?limit=1&before=" + first))
+                .andExpect(jsonPath("$.items[0].filename").value("previous.csv"));
+        mvc.perform(get("/api/uploads?limit=1&before=" + penultimate))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.has_more").value(false));
+        for (String query : new String[]{"limit=0", "limit=101", "limit=5&before=-1", "limit=x"}) {
+            mvc.perform(get("/api/uploads?" + query)).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.message").isNotEmpty());
+        }
+    }
+
+    @Test void rollbackAlsoCoversEarlierJdbcBatches() throws Exception {
+        var rows = "name,email,department\n" + "张三,test@example.com,研发\n".repeat(501);
+        var before = mvc.perform(get("/api/uploads")).andReturn().getResponse().getContentAsString();
+        db.execute("CREATE TRIGGER fail_late BEFORE INSERT ON validation_record WHEN NEW.record_no=501 BEGIN SELECT RAISE(ABORT, 'test'); END");
+        try {
+            mvc.perform(multipart("/api/uploads").file(new MockMultipartFile("file", "late.csv", "text/csv",
+                    rows.getBytes(StandardCharsets.UTF_8)))).andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.error.code").value("STORAGE_ERROR"));
+        } finally {
+            db.execute("DROP TRIGGER fail_late");
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(before, mvc.perform(get("/api/uploads")).andReturn().getResponse().getContentAsString());
+    }
 }

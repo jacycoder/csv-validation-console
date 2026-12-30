@@ -44,7 +44,7 @@ public class CsvValidator {
             List<String> missing = REQUIRED.stream().filter(k -> !positions.containsKey(k)).toList();
             if (!missing.isEmpty()) throw new ApiException(HttpStatus.BAD_REQUEST, "MISSING_REQUIRED_COLUMNS", "CSV 缺少必需表头：" + String.join("、", missing), Map.of("columns", missing));
             List<ValidatedRecord> records = new ArrayList<>();
-            List<String> usedEmails = new ArrayList<>();
+            Set<String> usedEmails = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
             while (it.hasNext()) {
                 CSVRecord row = it.next();
                 if (row.size() != header.size()) throw failure("INVALID_CSV", "CSV 格式有误，请检查引号和列数");
@@ -55,8 +55,7 @@ public class CsvValidator {
                 if (name.isEmpty()) errors.add("姓名不能为空");
                 if (email.isEmpty()) errors.add("邮箱不能为空");
                 else if (!EMAIL.matcher(email).matches()) errors.add("邮箱格式不正确");
-                if (errors.isEmpty() && usedEmails.stream().anyMatch(email::equalsIgnoreCase)) errors.add("邮箱重复");
-                if (errors.isEmpty()) usedEmails.add(email);
+                if (errors.isEmpty() && !usedEmails.add(email)) errors.add("邮箱重复");
                 records.add(new ValidatedRecord(records.size() + 1, name, email, dept, errors.isEmpty(), List.copyOf(errors)));
             }
             return records;
